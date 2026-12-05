@@ -168,6 +168,8 @@ SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'ROTATE_REFRESH_TOKENS': True,
+    # Save each login's time on the account (shown as "last login" on the Staff & Activity page).
+    'UPDATE_LAST_LOGIN': True,
 }
 
 # HTTPS-only settings for production (Render terminates HTTPS and forwards the original scheme).
