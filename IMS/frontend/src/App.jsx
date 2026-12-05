@@ -4649,7 +4649,7 @@ function AdminDashboard() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+            <div className={`grid grid-cols-1 gap-6 mb-6 ${isStaff ? '' : 'md:grid-cols-2'}`}>
               <div className="bg-[#eae4dc] text-stone-900 rounded-3xl p-5 shadow-md border border-[#ddd5cc] flex justify-between items-center">
                 <div>
                   <span className="text-xs text-pink-800 block uppercase font-extrabold tracking-widest mb-1">{historyFilterDate ? `Pieces Sold on ${historyFilterDate}` : 'Total Pieces Sold (All Time)'}</span>
@@ -4657,13 +4657,14 @@ function AdminDashboard() {
                 </div>
                 <div className="text-3xl">🛍️</div>
               </div>
-              <div className="bg-gradient-to-br from-pink-900 to-[#52453c] text-white rounded-3xl p-5 shadow-xl border border-pink-800 flex justify-between items-center">
+              {/* Staff accounts don't see the shop's total revenue. */}
+              {!isStaff && <div className="bg-gradient-to-br from-pink-900 to-[#52453c] text-white rounded-3xl p-5 shadow-xl border border-pink-800 flex justify-between items-center">
                 <div>
                   <span className="text-xs text-pink-300 block uppercase font-extrabold tracking-widest mb-1">{historyFilterDate ? `Revenue Collected on ${historyFilterDate}` : 'Total Revenue (All Time)'}</span>
                   <span className="text-3xl font-black text-pink-400">₱{(historyTotalEarned || 0).toFixed(2)}</span>
                 </div>
                 <div className="text-3xl">🌸</div>
-              </div>
+              </div>}
             </div>
 
             {filteredUnifiedHistory.length === 0 ? (
