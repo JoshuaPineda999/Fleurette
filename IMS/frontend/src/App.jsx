@@ -2182,6 +2182,7 @@ function StaffTab({ showToast }) {
   const [accounts, setAccounts] = useState([]);
   const [activity, setActivity] = useState([]);
   const [form, setForm] = useState({ username: '', password: '' });
+  const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [who, setWho] = useState('All');
   const load = async () => {
@@ -2202,6 +2203,7 @@ function StaffTab({ showToast }) {
       await axios.post(`${API_BASE}staff/`, { username: form.username.trim(), password: form.password });
       showToast(`👥 Staff account "${form.username.trim()}" added`);
       setForm({ username: '', password: '' });
+      setShowPassword(false);
       await load();
     } catch (error) { alert(`Could not add the account:\n${errorText(error)}`); }
     finally { setSaving(false); }
@@ -2233,7 +2235,12 @@ function StaffTab({ showToast }) {
             <input required maxLength={150} autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={`${field} normal-case`} />
           </label>
           <label className="flex flex-col gap-1 text-[10px] font-black text-stone-500 uppercase">Password
-            <input required type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className={`${field} normal-case`} />
+            <span className="relative">
+              <input required type={showPassword ? 'text' : 'password'} autoComplete="new-password" aria-label="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className={`${field} normal-case pr-10 w-full`} />
+              <button type="button" onClick={() => setShowPassword(v => !v)} aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-0 px-3 flex items-center text-stone-500 hover:text-pink-600">
+                <VisibilityIcon hidden={!showPassword} />
+              </button>
+            </span>
           </label>
           <button type="submit" disabled={saving} className="bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white font-extrabold px-5 py-2.5 rounded-xl shadow-md text-sm transition">{saving ? 'Adding…' : '+ Add Staff Account'}</button>
         </form>
@@ -2407,6 +2414,9 @@ function AdminDashboard() {
   const [editSale, setEditSale] = useState(null);
   const [selectedBatch, setSelectedBatch] = useState(null);
   const [batchFilter, setBatchFilter] = useState({ search: '', status: 'All', visibility: 'All', stock: 'All', sort: 'pieces' });
+  // Filters for the items inside the open batch; each batch opens with none.
+  const [itemFilter, setItemFilter] = useState({ search: '', category: 'All', size: 'All', stock: 'All', sort: 'name' });
+  useEffect(() => { setItemFilter({ search: '', category: 'All', size: 'All', stock: 'All', sort: 'name' }); }, [selectedBatch]);
 
   const [newBatch, setNewBatch] = useState({
     batch_name: '', batch_status: 'On-hand', styles: [{ id: Date.now(), name: '', category: '', color: '', cost_price: '', cost_vnd: '', tax_on: false, selling_price: '', image: null, extra_photos: [], sizes: { S: 0, M: 0, L: 0, XL: 0 } }]
@@ -3877,6 +3887,30 @@ function AdminDashboard() {
   // A batch whose items are all archived is listed under Archived Items instead.
   const archivedOnlyBatches = new Set(archivedGarments.map(g => String(g.batch_name || 'Uncategorized'))
     .filter(b => !activeGarments.some(g => String(g.batch_name || 'Uncategorized') === b)));
+  const batchItemsAll = selectedBatch ? activeGarments.filter(g => String(g.batch_name || 'Uncategorized') === String(selectedBatch)) : [];
+  const batchItemCategories = ['All', ...new Set(batchItemsAll.map(g => String(g.category || 'Uncategorized')))];
+  const itemSorts = {
+    name: (a, b) => String(a?.name || '').localeCompare(String(b?.name || '')),
+    pieces: (a, b) => (parseInt(b?.total_pieces) || 0) - (parseInt(a?.total_pieces) || 0),
+    priceHigh: (a, b) => (parseFloat(b?.selling_price) || 0) - (parseFloat(a?.selling_price) || 0),
+    priceLow: (a, b) => (parseFloat(a?.selling_price) || 0) - (parseFloat(b?.selling_price) || 0),
+  };
+  const batchItems = batchItemsAll
+    .filter(g => {
+      const q = itemFilter.search.trim().toLowerCase();
+      return !q || [g.name, g.color, g.category, g.description].some(v => String(v || '').toLowerCase().includes(q));
+    })
+    .filter(g => itemFilter.category === 'All' || String(g.category || 'Uncategorized') === itemFilter.category)
+    // With a size picked, In Stock / Sold Out look at that size only.
+    .filter(g => {
+      const qty = (size) => parseSafeArray(g.sizes).filter(sz => size === 'All' || sz?.size === size).reduce((n, sz) => n + (parseInt(sz?.quantity) || 0), 0);
+      const left = qty(itemFilter.size);
+      if (itemFilter.stock === 'In Stock') return left > 0;
+      if (itemFilter.stock === 'Sold Out') return left === 0;
+      return itemFilter.size === 'All' || left > 0;
+    })
+    .sort(itemSorts[itemFilter.sort] || itemSorts.name);
+
   const allTrackedBatches = Object.values(batchMap).filter(b => !archivedOnlyBatches.has(b.name));
   // Newest batch: the one whose latest item was added last.
   const batchNewest = (name) => Math.max(0, ...activeGarments.filter(g => String(g.batch_name || 'Uncategorized') === name).map(g => g.id));
@@ -4382,12 +4416,39 @@ function AdminDashboard() {
                   </div>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 mb-6">
+                  <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
+                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-stone-400">🔍</span>
+                    <input type="text" placeholder="Search this batch..." value={itemFilter.search} onChange={(e) => setItemFilter({ ...itemFilter, search: e.target.value })} className="w-full pl-9 pr-3 py-2 bg-white border border-stone-300 rounded-xl text-sm font-bold text-stone-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-pink-500" />
+                  </div>
+                  <FiltersButton
+                    groups={[
+                      { label: 'Category', value: itemFilter.category, onChange: (category) => setItemFilter(f => ({ ...f, category })), options: batchItemCategories.map(c => [c, c]) },
+                      { label: 'Size', value: itemFilter.size, onChange: (size) => setItemFilter(f => ({ ...f, size })), options: SIZE_FILTER_OPTIONS },
+                      { label: 'Stock', value: itemFilter.stock, onChange: (stock) => setItemFilter(f => ({ ...f, stock })), options: [['All', 'All'], ['In Stock', 'In stock'], ['Sold Out', 'Sold out']] },
+                    ]}
+                    onClear={() => setItemFilter(f => ({ ...f, category: 'All', size: 'All', stock: 'All' }))}
+                  />
+                  <select aria-label="Sort items" value={itemFilter.sort} onChange={(e) => setItemFilter({ ...itemFilter, sort: e.target.value })} className="bg-white border border-stone-300 rounded-xl px-3 py-2 text-sm font-bold text-stone-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-pink-500">
+                    <option value="name">A–Z</option>
+                    <option value="pieces">Most pieces left</option>
+                    <option value="priceHigh">Price: high to low</option>
+                    <option value="priceLow">Price: low to high</option>
+                  </select>
+                  <span className="text-xs font-black text-stone-500">{batchItems.length} of {batchItemsAll.length} items</span>
+                </div>
+
+                {batchItems.length === 0 && batchItemsAll.length > 0 && (
+                  <div className="bg-white rounded-3xl p-10 text-center border-2 border-dashed border-stone-200 max-w-xl mx-auto my-8 shadow-sm">
+                    <h3 className="text-lg font-bold text-stone-800 mb-1">No Items Match</h3>
+                    <p className="text-stone-500 text-sm mb-5">No item in this batch matches this search and these filters.</p>
+                    <button type="button" onClick={() => setItemFilter(f => ({ ...{ search: '', category: 'All', size: 'All', stock: 'All', sort: 'name' }, sort: f.sort }))} className="bg-pink-600 hover:bg-pink-700 text-white font-bold px-6 py-2.5 rounded-xl shadow transition">Clear Filters</button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                   {/* Batch Tracker intentionally queries the unmerged Garments array to keep batch accounting separated visually */}
-                  {activeGarments
-                    .filter(g => String(g.batch_name || 'Uncategorized') === String(selectedBatch))
-                    .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')))
-                    .map((item) => (
+                  {batchItems.map((item) => (
                     <div key={`btch-${item?.id}`} className="bg-white rounded-3xl shadow-sm hover:shadow-xl border border-stone-200/80 transition duration-300 overflow-hidden flex flex-col group relative">
                       
                       {item?.total_pieces === 0 && (
