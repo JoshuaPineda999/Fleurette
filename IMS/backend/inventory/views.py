@@ -11,7 +11,10 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.utils import timezone
 from django.db import connection, transaction
 from django.db.models import Q, Sum
-from .models import Garment, GarmentPhoto, SizeStock, SaleLog, Expense, OnlineOrder, PopUpEvent, PAYMENT_METHODS, SPLIT_PAYMENT
+from .models import Garment, GarmentPhoto, SizeStock, SaleLog, Expense, OnlineOrder, PopUpEvent, ActivityLog, PAYMENT_METHODS, SPLIT_PAYMENT
+from .permissions import OwnerOnly, OwnerOrStaff, is_owner
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers as drf_serializers
@@ -112,6 +115,47 @@ def _matching_product(name, color, category, include_archived=False):
     return matches
 
 
+def _current_price(garment, cache=None):
+    """The style's price now: the selling price of its newest batch that is for sale (not archived
+    or hidden). Pieces are still taken oldest batch first, but every piece sells at this price."""
+    key = (_norm(garment.name), _norm_color(garment.color), _norm(garment.category))
+    if cache is not None and key in cache:
+        return cache[key]
+    for_sale = [g for g in _matching_product(garment.name, garment.color, garment.category) if not g.batch_hidden]
+    price = (for_sale[-1] if for_sale else garment).selling_price
+    if cache is not None:
+        cache[key] = price
+    return price
+
+
+def _log_staff(request, action, summary, details=None):
+    """Write a staff account's action to the activity log (the owner's own actions are not logged)."""
+    user = getattr(request, 'user', None)
+    if user is None or not user.is_authenticated or user.is_superuser:
+        return
+    ActivityLog.objects.create(user=user, username=user.username, action=action, summary=summary, details=details or {})
+
+
+def _sale_text(records):
+    """A sale written out for the activity log: its items, total and mode of payment."""
+    colors = dict(Garment.objects.filter(id__in=[r.garment_id for r in records if r.garment_id]).values_list('id', 'color'))
+    lines = {}
+    for r in records:
+        color = str(colors.get(r.garment_id) or '').strip()
+        key = f"{r.garment_name}{f' ({color})' if color and color.upper() != 'N/A' else ''} {'FS' if r.size == 'XL' else r.size}"
+        lines[key] = lines.get(key, 0) + (r.quantity_sold or 0)
+    total = sum((r.amount_sold or Decimal('0')) for r in records)
+    discount = sum((r.discount or Decimal('0')) for r in records)
+    first = records[0] if records else None
+    payment = ''
+    if first and first.payment_split:
+        payment = ' + '.join(f"{p['method']} ₱{p['amount']}" for p in first.payment_split)
+    elif first:
+        payment = first.payment_method or 'no mode of payment'
+    text = ', '.join(f'{k} ×{v}' for k, v in lines.items())
+    return f"{text} · ₱{total:,.2f}{f' (₱{discount:,.2f} off)' if discount else ''} · {payment}"
+
+
 def _take_items(items, visible_only=False):
     """Take stock for sale items inside the caller's transaction.
 
@@ -135,6 +179,8 @@ def _take_items(items, visible_only=False):
             label = candidates[0].name if candidates else f"item {it['garment_id']}"
             if candidates and candidates[0].archived:
                 return [], [], f'"{label}" is archived, so it cannot be sold. Restore it first.'
+            if candidates and visible_only and candidates[0].batch_hidden:
+                return [], [], f'"{label}" is in a hidden batch, so it cannot be sold. Show the batch first.'
         else:
             candidates = _matching_product(it.get('name'), it.get('color'), it.get('category'))
             if visible_only:
@@ -247,7 +293,7 @@ def place_online_order(request):
                 lines.append({
                     'item_name': first.name, 'color': first.color or '', 'category': first.category or '',
                     'size': clean['size'], 'quantity': quantity,
-                    'amount': str(sum(g.selling_price * pieces for g, _, pieces in taken)),
+                    'amount': str(sum(_current_price(g) * pieces for g, _, pieces in taken)),
                     'allocations': [{'garment_id': g.id, 'batch_name': g.batch_name, 'quantity': pieces} for g, _, pieces in taken],
                 })
         if shortages:
@@ -354,6 +400,17 @@ class LoginView(TokenObtainPairView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = 'login'
 
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except Exception:
+            return super().post(request, *args, **kwargs)
+        user = serializer.user
+        if not user.is_superuser:
+            ActivityLog.objects.create(user=user, username=user.username, action='login', summary='Logged in')
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
 
 class RefreshLoginView(TokenRefreshView):
     throttle_classes = [ScopedRateThrottle]
@@ -363,6 +420,7 @@ class RefreshLoginView(TokenRefreshView):
 class GarmentViewSet(viewsets.ModelViewSet):
     queryset = Garment.objects.all().order_by('id').prefetch_related('sizes', 'photos')
     serializer_class = GarmentSerializer
+    staff_access = {'list', 'record_sale'}
 
     MAX_EXTRA_PHOTOS = 6
 
@@ -415,7 +473,7 @@ class GarmentViewSet(viewsets.ModelViewSet):
         discount, promo_code = _sale_discount(request)
         if discount is None:
             return Response({'error': 'Discount must be a number of pesos, 0 or more'}, status=status.HTTP_400_BAD_REQUEST)
-        if change < 0 and is_sale and discount > garment.selling_price * abs(change):
+        if change < 0 and is_sale and discount > _current_price(garment) * abs(change):
             return Response({'error': 'Discount cannot be more than the sale amount'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
@@ -428,14 +486,15 @@ class GarmentViewSet(viewsets.ModelViewSet):
 
                 if change < 0 and is_sale:
                     qty_sold = abs(change)
+                    price = _current_price(garment)
                     # The discount comes off both what the sale brought in and the profit.
-                    profit = garment.profit_per_piece * qty_sold - discount
+                    profit = (price - garment.cost_price) * qty_sold - discount
                     SaleLog.objects.create(
                         garment_name=garment.name,
                         size=size_label,
                         quantity_sold=qty_sold,
                         profit_earned=profit,
-                        amount_sold=garment.selling_price * qty_sold - discount,
+                        amount_sold=price * qty_sold - discount,
                         discount=discount,
                         promo_code=promo_code,
                         sold_at=timezone.localdate(),
@@ -447,7 +506,8 @@ class GarmentViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Size not found'}, status=status.HTTP_404_NOT_FOUND)
 
     def _matching_garments(self, name, color, category):
-        return _matching_product(name, color, category)
+        # Stock is taken only from batches for sale: not archived, not hidden.
+        return [g for g in _matching_product(name, color, category) if not g.batch_hidden]
 
     @action(detail=False, methods=['post'], url_path='set-batch-visibility')
     def set_batch_visibility(self, request):
@@ -565,7 +625,8 @@ class GarmentViewSet(viewsets.ModelViewSet):
                     sales.append((g, deduct))
 
             if sales:
-                grosses = [g.selling_price * pieces for g, pieces in sales]
+                prices = {}
+                grosses = [_current_price(g, prices) * pieces for g, pieces in sales]
                 if discount > sum(grosses):
                     transaction.set_rollback(True)
                     return Response({'error': 'Discount cannot be more than the sale amount'}, status=status.HTTP_400_BAD_REQUEST)
@@ -575,7 +636,7 @@ class GarmentViewSet(viewsets.ModelViewSet):
                         garment_name=g.name,
                         size=size,
                         quantity_sold=pieces,
-                        profit_earned=g.profit_per_piece * pieces - share,
+                        profit_earned=gross - g.cost_price * pieces - share,
                         amount_sold=gross - share,
                         discount=share,
                         promo_code=promo_code,
@@ -622,7 +683,7 @@ class GarmentViewSet(viewsets.ModelViewSet):
         note = _sale_note(request)
 
         with transaction.atomic():
-            sales, shortages, error = _take_items(items)
+            sales, shortages, error = _take_items(items, visible_only=True)
             if error:
                 transaction.set_rollback(True)
                 return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
@@ -631,7 +692,9 @@ class GarmentViewSet(viewsets.ModelViewSet):
                 transaction.set_rollback(True)
                 return Response({'error': 'Not enough stock', 'shortages': shortages}, status=status.HTTP_400_BAD_REQUEST)
 
-            grosses = [g.selling_price * pieces for g, _, pieces in sales]
+            prices = {}
+            unit_prices = [_current_price(g, prices) for g, _, _ in sales]
+            grosses = [price * pieces for price, (_, _, pieces) in zip(unit_prices, sales)]
             if discount > sum(grosses):
                 transaction.set_rollback(True)
                 return Response({'error': 'Discount cannot be more than the sale amount'}, status=status.HTTP_400_BAD_REQUEST)
@@ -641,12 +704,12 @@ class GarmentViewSet(viewsets.ModelViewSet):
 
             sale_group = uuid.uuid4().hex
             logs = []
-            for (g, size, pieces), gross, share in zip(sales, grosses, _split_discount(discount, grosses)):
+            for (g, size, pieces), price, gross, share in zip(sales, unit_prices, grosses, _split_discount(discount, grosses)):
                 logs.append(SaleLog.objects.create(
                     garment_name=g.name,
                     size=size,
                     quantity_sold=pieces,
-                    profit_earned=g.profit_per_piece * pieces - share,
+                    profit_earned=(price - g.cost_price) * pieces - share,
                     amount_sold=gross - share,
                     discount=share,
                     promo_code=promo_code,
@@ -660,7 +723,9 @@ class GarmentViewSet(viewsets.ModelViewSet):
                     garment_id=g.id,
                 ))
 
-        return Response({'sale_group': sale_group, 'records': SaleLogSerializer(logs, many=True).data, 'total': str(sum(grosses) - discount)})
+            _log_staff(request, 'record_sale', f'Recorded a sale: {_sale_text(logs)}', {'sale_group': sale_group})
+
+        return Response({'sale_group': sale_group, 'records': SaleLogSerializer(logs, many=True, context={'request': request}).data, 'total': str(sum(grosses) - discount)})
 
     @action(detail=False, methods=['post'], url_path='fifo-restore')
     def fifo_restore(self, request):
@@ -711,7 +776,7 @@ def health(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAdminUser])
+@permission_classes([OwnerOnly])
 def backup(request):
     """Download every shop record (styles, stock, sales, pre-orders, expenses) as one JSON file.
 
@@ -752,6 +817,7 @@ def _sale_return_garment(record):
 
 
 @api_view(['POST'])
+@permission_classes([OwnerOrStaff])
 def edit_sale(request):
     """Change a recorded sale, all or nothing.
 
@@ -803,6 +869,7 @@ def edit_sale(request):
             return fail({'error': error})
         note = _sale_note(request, next((r.note for r in records if r.note), ''))
 
+        before_text = _sale_text(records)
         sale_date = min(r.sold_at for r in records)
         sale_time = min((r.created_at for r in records if r.created_at), default=None)
         sale_status = records[0].status
@@ -840,14 +907,16 @@ def edit_sale(request):
             else:
                 lines.append([r, garment, r.size, new_qty, unit_price, unit_profit])
 
-        taken, more_shortages, error = _take_items(add_items)
+        taken, more_shortages, error = _take_items(add_items, visible_only=True)
         if error:
             return fail({'error': error})
         shortages += more_shortages
         if shortages:
             return fail({'error': 'Not enough stock', 'shortages': shortages})
+        prices = {}
         for g, size, pieces in taken:
-            lines.append([None, g, size, pieces, g.selling_price, g.profit_per_piece])
+            price = _current_price(g, prices)
+            lines.append([None, g, size, pieces, price, price - g.cost_price])
         if not lines:
             return fail({'error': 'A sale needs at least one item. Delete the sale instead.'})
 
@@ -875,15 +944,130 @@ def edit_sale(request):
             record.note = note
             record.save()
             saved.append(record)
+        _log_staff(request, 'edit_sale', f'Edited a sale. Before: {before_text}. After: {_sale_text(saved)}', {'sale_group': sale_group})
 
-    return Response({'sale_group': sale_group, 'records': SaleLogSerializer(saved, many=True).data,
+    return Response({'sale_group': sale_group, 'records': SaleLogSerializer(saved, many=True, context={'request': request}).data,
                      'total': str(sum(grosses) - discount)})
 
 
+@api_view(['POST'])
+@permission_classes([OwnerOrStaff])
+def delete_sale(request):
+    """Delete a sale's records and give their pieces back to the batch each was taken from, all or
+    nothing. record_ids: the records. A record whose batch no longer exists is kept (its stock has
+    nowhere to go); the answer says how many were kept."""
+    try:
+        record_ids = [int(i) for i in (request.data.get('record_ids') or [])]
+    except (TypeError, ValueError):
+        return Response({'error': 'record_ids must be numbers'}, status=status.HTTP_400_BAD_REQUEST)
+    if not record_ids:
+        return Response({'error': 'record_ids is required'}, status=status.HTTP_400_BAD_REQUEST)
+    with transaction.atomic():
+        records = list(SaleLog.objects.select_for_update().filter(id__in=record_ids).order_by('id'))
+        if len(records) != len(set(record_ids)):
+            transaction.set_rollback(True)
+            return Response({'error': 'Some of this sale\'s records no longer exist. Refresh and try again.'}, status=status.HTTP_400_BAD_REQUEST)
+        text = _sale_text(records)
+        deleted, kept = 0, 0
+        for r in records:
+            garment = _sale_return_garment(r)
+            if garment is None:
+                kept += 1
+                continue
+            stock, _ = SizeStock.objects.select_for_update().get_or_create(garment=garment, size=r.size)
+            stock.quantity += r.quantity_sold or 0
+            stock.save()
+            r.delete()
+            deleted += 1
+        if deleted:
+            _log_staff(request, 'delete_sale', f'Deleted a sale: {text}' + (f' ({kept} item(s) kept: their batch no longer exists)' if kept else ''), {'record_ids': record_ids})
+    return Response({'deleted': deleted, 'kept': kept})
+
+
 @api_view(['GET'])
+@permission_classes([OwnerOrStaff])
+def me(request):
+    """Who is signed in, and whether as the owner or a staff account."""
+    return Response({'username': request.user.username, 'role': 'owner' if is_owner(request.user) else 'staff'})
+
+
+class StaffAccountSerializer(drf_serializers.ModelSerializer):
+    password = drf_serializers.CharField(write_only=True, required=False, trim_whitespace=False)
+
+    class Meta:
+        model = get_user_model()
+        fields = ['id', 'username', 'password', 'is_active', 'date_joined', 'last_login']
+        read_only_fields = ['date_joined', 'last_login']
+
+    def validate_username(self, value):
+        value = value.strip()
+        taken = get_user_model().objects.filter(username__iexact=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise drf_serializers.ValidationError('That username is already used.')
+        return value
+
+    def validate(self, attrs):
+        password = attrs.get('password')
+        if self.instance is None and not password:
+            raise drf_serializers.ValidationError({'password': 'Enter a password.'})
+        if password:
+            user = self.instance or get_user_model()(username=attrs.get('username', ''))
+            try:
+                validate_password(password, user)
+            except DjangoValidationError as e:
+                raise drf_serializers.ValidationError({'password': list(e.messages)})
+        return attrs
+
+    def create(self, validated_data):
+        # A staff account is never a superuser or a Django admin user.
+        return get_user_model().objects.create_user(validated_data['username'], password=validated_data['password'], is_staff=False, is_superuser=False)
+
+    def update(self, instance, validated_data):
+        if validated_data.get('password'):
+            instance.set_password(validated_data['password'])
+        if 'is_active' in validated_data:
+            instance.is_active = validated_data['is_active']
+        if 'username' in validated_data:
+            instance.username = validated_data['username']
+        instance.save()
+        return instance
+
+
+class StaffAccountViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    """The owner's list of staff accounts: add one, change its password, turn it off or on."""
+    serializer_class = StaffAccountSerializer
+    permission_classes = [OwnerOnly]
+
+    def get_queryset(self):
+        return get_user_model().objects.filter(is_superuser=False).order_by('username')
+
+
+class ActivityLogSerializer(drf_serializers.ModelSerializer):
+    class Meta:
+        model = ActivityLog
+        fields = ['id', 'username', 'action', 'summary', 'created_at']
+
+
+class ActivityLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """What staff accounts did, newest first (the latest 1000; ?username= for one account)."""
+    serializer_class = ActivityLogSerializer
+    permission_classes = [OwnerOnly]
+
+    def get_queryset(self):
+        qs = ActivityLog.objects.all()
+        username = self.request.query_params.get('username')
+        if username:
+            qs = qs.filter(username=username)
+        return qs[:1000]
+
+
+@api_view(['GET'])
+@permission_classes([OwnerOrStaff])
 def sales_history_list(request):
     logs = SaleLog.objects.all().order_by('-id')
-    serializer = SaleLogSerializer(logs, many=True)
+    serializer = SaleLogSerializer(logs, many=True, context={'request': request})
     return Response(serializer.data)
 
 # NEW: API endpoint to manage Batch Expenses
@@ -894,6 +1078,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
 class PopUpEventViewSet(viewsets.ModelViewSet):
     queryset = PopUpEvent.objects.all().order_by('-date', '-id')
     serializer_class = PopUpEventSerializer
+    staff_access = {'list'}
 
     def destroy(self, request, *args, **kwargs):
         event = self.get_object()
@@ -927,3 +1112,15 @@ from rest_framework import generics
 class SaleLogDetail(generics.RetrieveUpdateDestroyAPIView): # Must be this!
     queryset = SaleLog.objects.all()
     serializer_class = SaleLogSerializer
+    staff_access = {'GET', 'PATCH'}
+
+    def update(self, request, *args, **kwargs):
+        if not is_owner(request.user):
+            if set(request.data.keys()) - {'status'}:
+                return Response({'detail': 'Staff accounts can only change a sale\'s status here.'}, status=status.HTTP_403_FORBIDDEN)
+            record = self.get_object()
+            response = super().update(request, *args, **kwargs)
+            if response.status_code == 200 and request.data.get('status') != record.status:
+                _log_staff(request, 'sale_status', f"Marked a sale as {request.data.get('status')}: {_sale_text([self.get_object()])}", {'record_id': record.id})
+            return response
+        return super().update(request, *args, **kwargs)

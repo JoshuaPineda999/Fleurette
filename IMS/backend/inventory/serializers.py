@@ -39,7 +39,23 @@ class ExpenseSerializer(serializers.ModelSerializer):
         model = Expense
         fields = ['id', 'title', 'amount', 'date', 'breakdown', 'batch_name']
 
-class SaleLogSerializer(serializers.ModelSerializer):
+class HideFromStaffMixin:
+    """Leaves `staff_hidden_fields` out for staff accounts (cost and profit are for the owner only)."""
+    staff_hidden_fields = ()
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user is not None and not user.is_superuser:
+            for field in self.staff_hidden_fields:
+                data.pop(field, None)
+        return data
+
+
+class SaleLogSerializer(HideFromStaffMixin, serializers.ModelSerializer):
+    staff_hidden_fields = ('profit_earned',)
+
     class Meta:
         model = SaleLog
         fields = ['id', 'garment_name', 'size', 'quantity_sold', 'profit_earned', 'sold_at', 'status', 'batch_name', 'garment_id', 'amount_sold', 'discount', 'promo_code', 'sale_group', 'payment_method', 'payment_split', 'popup', 'note', 'created_at']
@@ -80,7 +96,9 @@ def _norm_color(value):
     return '' if v in ('', 'n/a') else v
 
 
-class GarmentSerializer(serializers.ModelSerializer):
+class GarmentSerializer(HideFromStaffMixin, serializers.ModelSerializer):
+    staff_hidden_fields = ('cost_price', 'cost_base', 'cost_tax_percent', 'profit_per_piece', 'total_potential_profit')
+
     sizes = SizeStockSerializer(many=True, read_only=True)
     photos = GarmentPhotoSerializer(many=True, read_only=True)
     profit_per_piece = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)

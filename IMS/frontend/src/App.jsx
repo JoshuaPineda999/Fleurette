@@ -310,6 +310,8 @@ const mergeGarments = (garmentsList) => {
       quantity: m.merged_sizes[size]
     }));
     m.underlying_garments.sort((a, b) => a.id - b.id);
+    // Every piece sells at the newest batch's price (pieces still come out of the oldest batch first).
+    m.selling_price = m.underlying_garments[m.underlying_garments.length - 1].selling_price;
     return m;
   });
 };
@@ -2171,6 +2173,120 @@ function PopUpsTab({ popups, sales, onChanged, showToast }) {
   );
 }
 
+// The owner's page for staff: add an account, change its password, turn it off or on, and see what
+// staff did (logins, sales recorded, edited or deleted, status changes).
+const ACTIVITY_LABELS = { login: 'Logged in', record_sale: 'Recorded a sale', edit_sale: 'Edited a sale', delete_sale: 'Deleted a sale', sale_status: 'Changed a status' };
+const manilaTime = (iso) => (iso ? new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+
+function StaffTab({ showToast }) {
+  const [accounts, setAccounts] = useState([]);
+  const [activity, setActivity] = useState([]);
+  const [form, setForm] = useState({ username: '', password: '' });
+  const [saving, setSaving] = useState(false);
+  const [who, setWho] = useState('All');
+  const load = async () => {
+    try {
+      const [acc, act] = await Promise.all([axios.get(`${API_BASE}staff/`), axios.get(`${API_BASE}activity/`)]);
+      setAccounts(acc.data); setActivity(act.data);
+    } catch (error) { alert(`Could not load staff accounts: ${error.response?.data?.detail || error.message}`); }
+  };
+  useEffect(() => { load(); }, []);
+  const errorText = (error) => {
+    const data = error.response?.data;
+    return data && typeof data === 'object' ? Object.values(data).flat().join('\n') : error.message;
+  };
+  const add = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await axios.post(`${API_BASE}staff/`, { username: form.username.trim(), password: form.password });
+      showToast(`👥 Staff account "${form.username.trim()}" added`);
+      setForm({ username: '', password: '' });
+      await load();
+    } catch (error) { alert(`Could not add the account:\n${errorText(error)}`); }
+    finally { setSaving(false); }
+  };
+  const resetPassword = async (acc) => {
+    const password = window.prompt(`New password for "${acc.username}" (at least 8 characters, not too common):`);
+    if (!password) return;
+    try { await axios.patch(`${API_BASE}staff/${acc.id}/`, { password }); showToast('🔑 Password changed'); }
+    catch (error) { alert(`Could not change the password:\n${errorText(error)}`); }
+  };
+  const setActive = async (acc, isActive) => {
+    if (!isActive && !window.confirm(`Turn off "${acc.username}"? They are signed out and cannot log in until you turn the account back on.`)) return;
+    try { await axios.patch(`${API_BASE}staff/${acc.id}/`, { is_active: isActive }); showToast(isActive ? 'Account turned on' : 'Account turned off'); await load(); }
+    catch (error) { alert(`Could not update the account:\n${errorText(error)}`); }
+  };
+  const field = 'border border-stone-300 rounded-xl px-3 py-2 text-sm font-bold text-stone-800 bg-[#f9f6f0] focus:outline-none focus:ring-2 focus:ring-pink-500';
+  const shown = who === 'All' ? activity : activity.filter(a => a.username === who);
+  return (
+    <div className="animate-fade-in max-w-6xl mx-auto">
+      <div className="mb-6">
+        <h2 className="text-2xl md:text-3xl font-black text-stone-900 tracking-tight">Staff &amp; Activity</h2>
+        <p className="text-stone-500 text-sm mt-1">Staff accounts see only the Product Gallery and Sales History, never cost or profit. They can record, edit and delete sales; everything they do is logged below.</p>
+      </div>
+
+      <div className="bg-white rounded-3xl shadow-sm border border-stone-200 overflow-hidden mb-6">
+        <div className="p-5 border-b border-stone-200 bg-[#f2ece4]"><h3 className="font-black text-stone-900 text-base">Staff Accounts</h3></div>
+        <form onSubmit={add} className="p-5 flex flex-wrap items-end gap-3 border-b border-stone-100">
+          <label className="flex flex-col gap-1 text-[10px] font-black text-stone-500 uppercase">Username
+            <input required maxLength={150} autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={`${field} normal-case`} />
+          </label>
+          <label className="flex flex-col gap-1 text-[10px] font-black text-stone-500 uppercase">Password
+            <input required type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className={`${field} normal-case`} />
+          </label>
+          <button type="submit" disabled={saving} className="bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white font-extrabold px-5 py-2.5 rounded-xl shadow-md text-sm transition">{saving ? 'Adding…' : '+ Add Staff Account'}</button>
+        </form>
+        {accounts.length === 0 ? (
+          <p className="p-6 text-center text-sm font-bold text-stone-400">No staff accounts yet.</p>
+        ) : (
+          <div className="divide-y divide-stone-100">
+            {accounts.map(acc => (
+              <div key={acc.id} className="flex flex-wrap items-center gap-3 p-4 sm:px-5">
+                <div className="min-w-0 flex-1">
+                  <span className="block font-black text-stone-900 text-sm">{acc.username}</span>
+                  <span className="block text-xs font-bold text-stone-500">{acc.is_active ? 'Active' : 'Turned off'}{acc.last_login ? ` · last login ${manilaTime(acc.last_login)}` : ' · never logged in'}</span>
+                </div>
+                <button type="button" onClick={() => resetPassword(acc)} className="bg-white hover:bg-stone-50 border border-stone-300 text-stone-700 font-extrabold px-3 py-1.5 rounded-lg text-xs transition">Change Password</button>
+                <button type="button" onClick={() => setActive(acc, !acc.is_active)} className={`font-extrabold px-3 py-1.5 rounded-lg text-xs border transition ${acc.is_active ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600' : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'}`}>{acc.is_active ? 'Turn Off' : 'Turn On'}</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-white rounded-3xl shadow-sm border border-stone-200 overflow-hidden">
+        <div className="p-5 border-b border-stone-200 bg-[#f2ece4] flex flex-wrap justify-between items-center gap-3">
+          <h3 className="font-black text-stone-900 text-base">Activity Log</h3>
+          <div className="flex items-center gap-2">
+            <select aria-label="Staff account" value={who} onChange={(e) => setWho(e.target.value)} className="border border-stone-300 rounded-lg px-2 py-1.5 text-xs font-bold bg-white">
+              <option value="All">All staff</option>
+              {[...new Set(activity.map(a => a.username))].sort().map(u => <option key={u} value={u}>{u}</option>)}
+            </select>
+            <button type="button" onClick={load} className="bg-white hover:bg-stone-50 border border-stone-300 text-stone-700 font-extrabold px-3 py-1.5 rounded-lg text-xs transition">Refresh</button>
+          </div>
+        </div>
+        {shown.length === 0 ? (
+          <p className="p-6 text-center text-sm font-bold text-stone-400">Nothing yet. Staff logins and the sales they record, edit or delete show here.</p>
+        ) : (
+          <div className="divide-y divide-stone-100" data-activity>
+            {shown.map(a => (
+              <div key={a.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4">
+                <span className="text-xs font-bold text-stone-500 sm:w-44 shrink-0">{manilaTime(a.created_at)}</span>
+                <span className="text-xs font-black text-stone-900 sm:w-24 shrink-0">{a.username}</span>
+                <div className="min-w-0">
+                  <span className="block text-[10px] font-black uppercase tracking-wider text-pink-700">{ACTIVITY_LABELS[a.action] || a.action}</span>
+                  <span className="block text-sm font-semibold text-stone-700 break-words">{a.summary}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // Archived items, by batch, each with when it was archived; restore one item or a whole batch.
 function ArchivedItemsTab({ items, onRestore }) {
   const batches = {};
@@ -2215,6 +2331,17 @@ function ArchivedItemsTab({ items, onRestore }) {
 function AdminDashboard() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('inventory');
+  // 'owner' or 'staff' (staff see only the Product Gallery and Sales History, without cost or profit).
+  const [role, setRole] = useState(null);
+  const [username, setUsername] = useState('');
+  const isStaff = role === 'staff';
+  useEffect(() => {
+    axios.get(`${API_BASE}auth/me/`)
+      .then(res => { setRole(res.data.role); setUsername(res.data.username); })
+      // A server from before staff accounts has only the owner; on any other error show the limited
+      // view (the server enforces what each account may do either way).
+      .catch(err => setRole(err.response?.status === 404 ? 'owner' : 'staff'));
+  }, []);
   const [garments, setGarments] = useState([]);
   const [salesHistory, setSalesHistory] = useState([]);
   const [expenses, setExpenses] = useState([]);
@@ -2269,7 +2396,8 @@ function AdminDashboard() {
   const [descSaving, setDescSaving] = useState(false);
   const [popups, setPopups] = useState([]);
   // Profit figures in the Product Gallery can be hidden, e.g. while a customer is looking; remembered on this device.
-  const [showProfit, setShowProfit] = useState(() => { try { return localStorage.getItem('fleurette_hide_profit') !== '1'; } catch { return true; } });
+  const [showProfitPref, setShowProfit] = useState(() => { try { return localStorage.getItem('fleurette_hide_profit') !== '1'; } catch { return true; } });
+  const showProfit = showProfitPref && !isStaff;
   const toggleProfit = () => setShowProfit(prev => {
     try { localStorage.setItem('fleurette_hide_profit', prev ? '1' : '0'); } catch { /* storage unavailable */ }
     return !prev;
@@ -2278,6 +2406,7 @@ function AdminDashboard() {
   // A recorded sale being edited: its records (new quantities), new items, and its promo discount.
   const [editSale, setEditSale] = useState(null);
   const [selectedBatch, setSelectedBatch] = useState(null);
+  const [batchFilter, setBatchFilter] = useState({ search: '', status: 'All', visibility: 'All', stock: 'All', sort: 'pieces' });
 
   const [newBatch, setNewBatch] = useState({
     batch_name: '', batch_status: 'On-hand', styles: [{ id: Date.now(), name: '', category: '', color: '', cost_price: '', cost_vnd: '', tax_on: false, selling_price: '', image: null, extra_photos: [], sizes: { S: 0, M: 0, L: 0, XL: 0 } }]
@@ -2417,7 +2546,7 @@ function AdminDashboard() {
       name: g.name, color: g.color, category: g.category,
       garment_id: isMerged ? null : g.id,
       batch_name: isMerged ? '' : g.batch_name,
-      unit_price: parseFloat(g.selling_price) || 0,
+      unit_price: latestPriceOf(g, parseFloat(g.selling_price) || 0),
       image: g.image || null,
       max: inStock
     };
@@ -2901,6 +3030,8 @@ function AdminDashboard() {
     return (items || []).flatMap(it => {
       const variant = styleVariant(it.item_name, it.color) || styleVariants(it.item_name)[0];
       const batches = [...(variant?.underlying_garments || [])].sort((a, b) => a.id - b.id);
+      // Stock comes out of the oldest batch first, but every piece is priced at the newest batch.
+      const latest = parseFloat(batches[batches.length - 1]?.selling_price) || 0;
       let remaining = parseInt(it.quantity) || 0;
       const pieces = [];
       batches.forEach(g => {
@@ -2909,12 +3040,21 @@ function AdminDashboard() {
         const take = Math.min(Math.max(0, left[key]), remaining);
         left[key] -= take;
         remaining -= take;
-        if (take > 0) pieces.push({ price: parseFloat(g.selling_price) || 0, qty: take });
+        if (take > 0) pieces.push({ price: latest, qty: take });
       });
-      // Pieces beyond the stock (saving refuses these) are priced at the newest batch.
-      if (remaining > 0) pieces.push({ price: parseFloat(batches[batches.length - 1]?.selling_price) || 0, qty: remaining });
-      return pieces;
+      // Pieces beyond the stock (saving refuses these) are priced the same.
+      if (remaining > 0) pieces.push({ price: latest, qty: remaining });
+      // One price for every piece, so the batches add up to a single line.
+      const qty = pieces.reduce((sum, p) => sum + p.qty, 0);
+      return qty > 0 ? [{ price: latest, qty }] : [];
     });
+  };
+
+  // The price a style and colour sells at now: its newest batch that is for sale.
+  const latestPriceOf = (g, fallback = 0) => {
+    const variant = (mergedGarmentsList || []).find(m => normNameKey(m?.name) === normNameKey(g?.name)
+      && normColorKey(m?.color) === normColorKey(g?.color) && normNameKey(m?.category) === normNameKey(g?.category));
+    return variant ? parseFloat(variant.selling_price) || 0 : fallback;
   };
 
   // Cart lines with the pieces they will really be sold as. A line for one batch record uses that
@@ -2924,7 +3064,7 @@ function AdminDashboard() {
     return (cart || []).map(line => {
       if (line.garment_id) {
         taken.push({ garmentId: line.garment_id, size: line.size, qty: -line.quantity });
-        return { ...line, pieces: [{ price: line.unit_price, qty: line.quantity }] };
+        return { ...line, pieces: [{ price: latestPriceOf(line, line.unit_price), qty: line.quantity }] };
       }
       const pieces = piecesFromBatches([{ item_name: line.name, color: line.color, size: line.size, quantity: line.quantity }], taken);
       return { ...line, pieces };
@@ -3278,22 +3418,20 @@ function AdminDashboard() {
     return list.filter(g => norm(g?.name) === norm(log?.garment_name)).sort((a, b) => b.id - a.id)[0] || null;
   };
 
+  // Deletes sale records and returns their pieces to the batches they came from, in one step on the server.
+  const deleteSaleRecords = async (ids) => {
+    try {
+      const { data } = await axios.post(`${API_BASE}sales/delete/`, { record_ids: ids });
+      if (data.kept > 0) alert(`${data.kept} item(s) were kept because their batch no longer exists, so their stock could not be returned.`);
+      showToast('🗑️ Sale deleted & stock restored.');
+    } catch (error) {
+      alert(`Could not delete the sale: ${error.response?.data?.error || error.message}`);
+    }
+    await fetchData(true);
+  };
   const handleDeleteSalesHistory = async (id) => {
     if (!window.confirm("Delete this specific sales record? The sold items will be returned to their batch's stock.")) return;
-    try {
-      const logToRevert = (salesHistory || []).find(s => s?.id === id);
-      if (logToRevert) {
-        const target = findSaleReturnGarment(logToRevert);
-        if (!target) {
-          alert(`Could not return this sale: its batch "${logToRevert.batch_name || 'Uncategorized'}" no longer has "${logToRevert.garment_name}". The sales record was kept.`);
-          return;
-        }
-        await axios.patch(`${API_BASE}garments/${target.id}/update_stock/`, { size: logToRevert.size, change: logToRevert.quantity_sold, is_sale: false });
-      }
-      await axios.delete(`${API_BASE}sales/history/${id}/`);
-      showToast("🗑️ Sales record deleted & stock restored.");
-      await fetchData(true);
-    } catch (error) { alert('Could not delete sales record.'); }
+    await deleteSaleRecords([id]);
   };
 
   const handleClearAllHistory = async () => {
@@ -3413,20 +3551,7 @@ function AdminDashboard() {
   // Deletes a whole multi-item sale, returning each item to the batch it was sold from.
   const handleDeleteSaleGroup = async (logIds) => {
     if (!window.confirm(`Delete this whole sale (${logIds.length} records)? Every item will be returned to its batch's stock.`)) return;
-    try {
-      let kept = 0;
-      for (const id of logIds) {
-        const log = (salesHistory || []).find(s => s?.id === id);
-        if (!log) continue;
-        const target = findSaleReturnGarment(log);
-        if (!target) { kept++; continue; }
-        await axios.patch(`${API_BASE}garments/${target.id}/update_stock/`, { size: log.size, change: log.quantity_sold, is_sale: false });
-        await axios.delete(`${API_BASE}sales/history/${id}/`);
-      }
-      if (kept > 0) alert(`${kept} item(s) were kept because their batch no longer exists, so their stock could not be returned.`);
-      showToast("🗑️ Sale deleted & stock restored.");
-    } catch (error) { alert('Could not delete every item in this sale.'); }
-    await fetchData(true);
+    await deleteSaleRecords(logIds);
   };
 
   const handleUpdateFulfillmentStatus = async (isPreOrder, originalId, newStatus) => {
@@ -3446,7 +3571,9 @@ function AdminDashboard() {
   // Archived items stay in `garments` (history, returns, batch reports) but are not shown, picked or sold.
   const activeGarments = (garments || []).filter(g => g && !g.archived);
   const archivedGarments = (garments || []).filter(g => g?.archived);
-  const mergedGarmentsList = mergeGarments(activeGarments);
+  // For sale: not archived and not in a hidden batch (hidden batches stay in the Batch Tracker only).
+  const sellableGarments = activeGarments.filter(g => !g.batch_hidden);
+  const mergedGarmentsList = mergeGarments(sellableGarments);
 
   const categories = ['All', ...new Set((mergedGarmentsList || []).map(g => String(g?.category || 'Uncategorized')))];
 
@@ -3593,6 +3720,8 @@ function AdminDashboard() {
     id: row.id,
     type: row.isPreOrder ? 'Pre-Order' : 'Sale',
     date: row.date,
+    // When it was recorded, in Philippine time; empty for records from before times were saved.
+    time: row.created_at ? new Date(row.created_at).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' }) : '',
     customer: row.customer_name,
     items: row.isPreOrder
       ? row.itemsArray.map(it => ({ name: String(it.item_name || ''), color: resolvePreOrderColor(it) === 'N/A' ? '' : String(resolvePreOrderColor(it) || ''), size: displaySize(it.size), qty: parseInt(it.quantity) || 1 }))
@@ -3625,8 +3754,8 @@ function AdminDashboard() {
     total_profit_earned: dailyHistory.reduce((sum, log) => sum + (parseFloat(log?.earned) || 0), 0) 
   };
 
-  const totalStoreProfit = activeGarments.reduce((sum, item) => sum + (parseFloat(item?.total_potential_profit) || 0), 0);
-  const totalStorePieces = activeGarments.reduce((sum, item) => sum + (parseFloat(item?.total_pieces) || 0), 0);
+  const totalStoreProfit = sellableGarments.reduce((sum, item) => sum + (parseFloat(item?.total_potential_profit) || 0), 0);
+  const totalStorePieces = sellableGarments.reduce((sum, item) => sum + (parseFloat(item?.total_pieces) || 0), 0);
 
   const isSoldOut = (item) => !(parseInt(item?.total_pieces) > 0);
   const soldOutCount = (mergedGarmentsList || []).filter(isSoldOut).length;
@@ -3740,6 +3869,7 @@ function AdminDashboard() {
     // Potential profit: every piece in the batch (sold + remaining) at its selling price, minus the batch's expenses.
     b.potential_profit = b.profit_earned + b.value_left + b.held_value - b.expenses;
   });
+
   Object.values(batchMap).forEach(b => {
     b.status = batchStatusOf(b.name);
     b.hidden = (garments || []).some(g => String(g?.batch_name || 'Uncategorized') === b.name && g?.batch_hidden);
@@ -3747,9 +3877,20 @@ function AdminDashboard() {
   // A batch whose items are all archived is listed under Archived Items instead.
   const archivedOnlyBatches = new Set(archivedGarments.map(g => String(g.batch_name || 'Uncategorized'))
     .filter(b => !activeGarments.some(g => String(g.batch_name || 'Uncategorized') === b)));
-  const batchTrackerData = Object.values(batchMap)
-    .filter(b => !archivedOnlyBatches.has(b.name))
-    .sort((a, b) => parseFloat(b?.pieces_left || 0) - parseFloat(a?.pieces_left || 0));
+  const allTrackedBatches = Object.values(batchMap).filter(b => !archivedOnlyBatches.has(b.name));
+  // Newest batch: the one whose latest item was added last.
+  const batchNewest = (name) => Math.max(0, ...activeGarments.filter(g => String(g.batch_name || 'Uncategorized') === name).map(g => g.id));
+  const batchSorts = {
+    pieces: (a, b) => parseFloat(b?.pieces_left || 0) - parseFloat(a?.pieces_left || 0),
+    newest: (a, b) => batchNewest(b.name) - batchNewest(a.name),
+    name: (a, b) => a.name.localeCompare(b.name),
+  };
+  const batchTrackerData = allTrackedBatches
+    .filter(b => !batchFilter.search.trim() || b.name.toLowerCase().includes(batchFilter.search.trim().toLowerCase()))
+    .filter(b => batchFilter.status === 'All' || b.status === batchFilter.status)
+    .filter(b => batchFilter.visibility === 'All' || (batchFilter.visibility === 'Hidden') === !!b.hidden)
+    .filter(b => batchFilter.stock === 'All' || (batchFilter.stock === 'Sold Out') === !(b.pieces_left > 0))
+    .sort(batchSorts[batchFilter.sort] || batchSorts.pieces);
 
   const preOrderStyleNames = uniqueByName((mergedGarmentsList || []).map(g => g?.name));
   const uniqueGarmentNames = uniqueByName((garments || []).map(g => g?.name));
@@ -3765,7 +3906,7 @@ function AdminDashboard() {
     );
   }
 
-  if (loading) return <div className="p-8 text-center text-lg font-semibold text-stone-600 bg-[#f9f6f0] min-h-screen flex items-center justify-center font-sans">🌸 Loading Fleurette Collection...</div>;
+  if (loading || !role) return <div className="p-8 text-center text-lg font-semibold text-stone-600 bg-[#f9f6f0] min-h-screen flex items-center justify-center font-sans">🌸 Loading Fleurette Collection...</div>;
 
   return (
     <div className="min-h-screen bg-[#f9f6f0] text-stone-800 flex flex-col md:flex-row relative font-sans">
@@ -4048,7 +4189,7 @@ function AdminDashboard() {
             <span className="text-3xl">🌸</span>
             <div>
               <h1 className="font-black text-lg tracking-tight leading-none text-stone-900">FLEURETTE</h1>
-              <span className="text-[10px] uppercase tracking-widest text-pink-700 font-extrabold">Boutique POS</span>
+              <span className="text-[10px] uppercase tracking-widest text-pink-700 font-extrabold">{isStaff ? `Staff · ${username}` : 'Boutique POS'}</span>
             </div>
           </div>
 
@@ -4060,6 +4201,8 @@ function AdminDashboard() {
             <button onClick={() => { setActiveTab('history'); setSelectedBatch(null); }} className={`w-full text-left px-4 py-1.5 rounded-xl font-bold text-sm transition flex items-center gap-3 ${ activeTab === 'history' ? 'bg-pink-600 text-white shadow-lg shadow-pink-950/20 font-extrabold' : 'text-stone-800 hover:bg-[#ded6cc] hover:text-stone-950' }`}>
               <span className="text-lg leading-none">📜</span> Sales History
             </button>
+            {!isStaff && (
+              <>
             <button onClick={() => { setActiveTab('analytics'); setSelectedBatch(null); }} className={`w-full text-left px-4 py-1.5 rounded-xl font-bold text-sm transition flex items-center gap-3 ${ activeTab === 'analytics' ? 'bg-pink-600 text-white shadow-lg shadow-pink-950/20 font-extrabold' : 'text-stone-800 hover:bg-[#ded6cc] hover:text-stone-950' }`}>
               <span className="text-lg leading-none">📈</span> Net Profit Analytics
             </button>
@@ -4085,22 +4228,35 @@ function AdminDashboard() {
               <span className="text-lg leading-none">🗄️</span> Archived Items
               {archivedGarments.length > 0 && <span className="ml-auto text-[11px] font-black text-stone-500">{archivedGarments.length}</span>}
             </button>
+            <button onClick={() => { setActiveTab('staff'); setSelectedBatch(null); }} className={`w-full text-left px-4 py-1.5 rounded-xl font-bold text-sm transition flex items-center gap-3 ${ activeTab === 'staff' ? 'bg-pink-600 text-white shadow-lg shadow-pink-950/20 font-extrabold' : 'text-stone-800 hover:bg-[#ded6cc] hover:text-stone-950' }`}>
+              <span className="text-lg leading-none">👥</span> Staff &amp; Activity
+            </button>
+              </>
+            )}
           </div>
         </div>
 
         <div className="pt-3 border-t border-[#ddd5cc] mt-3 flex flex-col gap-1.5">
-          <button onClick={() => openAddBatchWizard('')} className="w-full bg-stone-900 hover:bg-black text-white font-black py-2.5 px-4 rounded-xl shadow-lg transition active:scale-95 flex items-center justify-center gap-2 text-sm">
-            <span className="text-lg leading-none">📦</span> Import New Batch
-          </button>
-          <button onClick={handleLogout} className="w-full bg-[#ded6cc] hover:bg-stone-300 text-stone-700 font-bold py-2 px-4 rounded-xl transition flex items-center justify-center gap-2 text-xs">
-            Log Out
-          </button>
-          <button onClick={downloadBackup} className="w-full bg-white hover:bg-stone-50 border border-stone-300 text-stone-700 font-bold py-2 px-4 rounded-xl transition flex items-center justify-center gap-2 text-xs" title="Save all shop data to a file on this computer">
-            💾 Download Backup
-          </button>
-          <button onClick={handleFactoryReset} className="w-full mt-1 bg-transparent border-2 border-rose-300 hover:bg-rose-100 hover:border-rose-400 text-rose-600 font-black py-2 px-4 rounded-xl transition flex items-center justify-center gap-2 text-xs">
-            <span className="text-sm">🧨</span> Factory Reset
-          </button>
+          {!isStaff && (
+            <button onClick={() => openAddBatchWizard('')} className="w-full bg-stone-900 hover:bg-black text-white font-black py-2.5 px-4 rounded-xl shadow-lg transition active:scale-95 flex items-center justify-center gap-2 text-sm">
+              <span className="text-lg leading-none">📦</span> Import New Batch
+            </button>
+          )}
+          <div className="flex gap-1.5">
+            <button onClick={handleLogout} className="flex-1 bg-[#ded6cc] hover:bg-stone-300 text-stone-700 font-bold py-2 px-3 rounded-xl transition flex items-center justify-center gap-2 text-xs">
+              Log Out
+            </button>
+            {!isStaff && (
+              <button onClick={downloadBackup} className="flex-1 bg-white hover:bg-stone-50 border border-stone-300 text-stone-700 font-bold py-2 px-3 rounded-xl transition flex items-center justify-center gap-1.5 text-xs whitespace-nowrap" title="Save all shop data to a file on this computer">
+                💾 Backup
+              </button>
+            )}
+          </div>
+          {!isStaff && (
+            <button onClick={handleFactoryReset} className="w-full mt-1 bg-transparent border-2 border-rose-300 hover:bg-rose-100 hover:border-rose-400 text-rose-600 font-black py-2 px-4 rounded-xl transition flex items-center justify-center gap-2 text-xs">
+              <span className="text-sm">🧨</span> Factory Reset
+            </button>
+          )}
         </div>
       </aside>
 
@@ -4146,13 +4302,13 @@ function AdminDashboard() {
                     <span className="text-stone-700 font-bold text-sm">garments in boutique</span>
                   </div>
                 </div>
-                <div className="border-t border-[#ddd5cc] pt-3 flex justify-between items-end">
+                {!isStaff && <div className="border-t border-[#ddd5cc] pt-3 flex justify-between items-end">
                   <div>
                     <span className="text-[11px] text-stone-700 block uppercase font-extrabold tracking-widest mb-0.5">Expected Potential Profit</span>
                     <span className="text-2xl font-black text-pink-800">{showProfit ? `₱${totalStoreProfit.toFixed(2)}` : '₱ ••••'}</span>
                   </div>
                   <span className="text-xl">🌸</span>
-                </div>
+                </div>}
               </div>
 
               <div className="bg-gradient-to-br from-pink-900 to-[#52453c] text-white rounded-3xl p-6 shadow-xl border border-pink-800/50 flex flex-col justify-between">
@@ -4160,9 +4316,9 @@ function AdminDashboard() {
                   <span className="text-xs font-black uppercase tracking-wider text-pink-300 flex items-center gap-1.5"><span>📅</span> Daily Boutique Sales</span>
                   <div className="flex items-center gap-2">
                     {/* Hides the day's sales and every profit figure in the gallery, e.g. while a customer is looking. */}
-                    <button type="button" onClick={toggleProfit} aria-pressed={!showProfit} aria-label={showProfit ? 'Hide sales and profit figures' : 'Show sales and profit figures'} title={showProfit ? 'Hide sales and profit figures' : 'Show sales and profit figures'} className="bg-black/40 hover:bg-black/60 border border-white/20 text-pink-200 hover:text-white rounded-lg p-1.5 transition focus:outline-none focus:ring-2 focus:ring-pink-400">
+                    {!isStaff && <button type="button" onClick={toggleProfit} aria-pressed={!showProfit} aria-label={showProfit ? 'Hide sales and profit figures' : 'Show sales and profit figures'} title={showProfit ? 'Hide sales and profit figures' : 'Show sales and profit figures'} className="bg-black/40 hover:bg-black/60 border border-white/20 text-pink-200 hover:text-white rounded-lg p-1.5 transition focus:outline-none focus:ring-2 focus:ring-pink-400">
                       <VisibilityIcon hidden={!showProfit} />
-                    </button>
+                    </button>}
                     <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="text-xs font-bold bg-black/40 border border-white/20 rounded-lg px-2.5 py-1 text-white focus:outline-none focus:ring-2 focus:ring-pink-400" />
                   </div>
                 </div>
@@ -4294,11 +4450,33 @@ function AdminDashboard() {
                   </button>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 mb-6">
+                  <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
+                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-stone-400">🔍</span>
+                    <input type="text" placeholder="Search batches..." value={batchFilter.search} onChange={(e) => setBatchFilter({ ...batchFilter, search: e.target.value })} className="w-full pl-9 pr-3 py-2 bg-white border border-stone-300 rounded-xl text-sm font-bold text-stone-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-pink-500" />
+                  </div>
+                  <FiltersButton
+                    groups={[
+                      { label: 'Status', value: batchFilter.status, onChange: (status) => setBatchFilter(f => ({ ...f, status })), options: [['All', 'All'], ['On-hand', 'On-hand'], ['Pre-order', 'Pre-order']] },
+                      { label: 'Visibility', value: batchFilter.visibility, onChange: (visibility) => setBatchFilter(f => ({ ...f, visibility })), options: [['All', 'All'], ['Shown', 'Shown'], ['Hidden', 'Hidden']] },
+                      { label: 'Stock', value: batchFilter.stock, onChange: (stock) => setBatchFilter(f => ({ ...f, stock })), options: [['All', 'All'], ['Has Stock', 'Has stock'], ['Sold Out', 'Sold out']] },
+                    ]}
+                    onClear={() => setBatchFilter(f => ({ ...f, status: 'All', visibility: 'All', stock: 'All' }))}
+                  />
+                  <select aria-label="Sort batches" value={batchFilter.sort} onChange={(e) => setBatchFilter({ ...batchFilter, sort: e.target.value })} className="bg-white border border-stone-300 rounded-xl px-3 py-2 text-sm font-bold text-stone-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-pink-500">
+                    <option value="pieces">Most pieces left</option>
+                    <option value="newest">Newest first</option>
+                    <option value="name">A–Z</option>
+                  </select>
+                  <span className="text-xs font-black text-stone-500">{batchTrackerData.length} of {allTrackedBatches.length} batches</span>
+                </div>
+
                 {batchTrackerData.length === 0 ? (
                   <div className="bg-white rounded-3xl p-12 text-center border-2 border-dashed border-stone-200 max-w-xl mx-auto my-12 shadow-sm">
                     <span className="text-5xl block mb-3">📦</span>
-                    <h3 className="text-lg font-bold text-stone-800 mb-1">No Batches Tracked</h3>
-                    <p className="text-stone-500 text-sm mb-6">You haven't assigned any styles to a batch yet. Click "Import New Batch" to group styles together.</p>
+                    <h3 className="text-lg font-bold text-stone-800 mb-1">{allTrackedBatches.length ? 'No Batches Match' : 'No Batches Tracked'}</h3>
+                    <p className="text-stone-500 text-sm mb-6">{allTrackedBatches.length ? 'No batch matches this search and these filters.' : 'You haven\'t assigned any styles to a batch yet. Click "Import New Batch" to group styles together.'}</p>
+                    {allTrackedBatches.length > 0 && <button type="button" onClick={() => setBatchFilter({ search: '', status: 'All', visibility: 'All', stock: 'All', sort: batchFilter.sort })} className="bg-pink-600 hover:bg-pink-700 text-white font-bold px-6 py-2.5 rounded-xl shadow transition">Clear Filters</button>}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -4388,9 +4566,9 @@ function AdminDashboard() {
                 <p className="text-stone-500 text-sm mt-1">Every recorded transaction and collected pre-order revenue</p>
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={handleClearAllHistory} className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold px-4 py-2 rounded-xl text-xs border border-rose-200 transition h-[38px] flex items-center gap-1">
+                {!isStaff && <button onClick={handleClearAllHistory} className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold px-4 py-2 rounded-xl text-xs border border-rose-200 transition h-[38px] flex items-center gap-1">
                   <span>🗑️</span> Clear History
-                </button>
+                </button>}
                 
                 <div className="flex items-center gap-2 bg-white p-1 rounded-xl shadow-sm border border-stone-200 h-[38px]">
                   <span className="text-xs font-extrabold text-stone-400 pl-2 uppercase">Status:</span>
@@ -4710,6 +4888,8 @@ function AdminDashboard() {
         )}
 
         {activeTab === 'reports' && <SalesReport transactions={reportTransactions()} />}
+
+        {activeTab === 'staff' && !isStaff && <StaffTab showToast={showToast} />}
 
         {activeTab === 'archived' && (
           <ArchivedItemsTab items={archivedGarments} onRestore={(target) => setArchived(target, false)} />
@@ -5092,9 +5272,9 @@ function AdminDashboard() {
                 {descDraft === null ? (
                   <>
                     <StyleDescription text={productModal.garment.description} className="mt-3" />
-                    <button type="button" onClick={() => setDescDraft(productModal.garment.description || '')} className="mt-2 text-xs font-extrabold text-amber-700 hover:text-amber-800 transition">
+                    {!isStaff && <button type="button" onClick={() => setDescDraft(productModal.garment.description || '')} className="mt-2 text-xs font-extrabold text-amber-700 hover:text-amber-800 transition">
                       {productModal.garment.description ? '✏️ Edit description' : '+ Add description'}
-                    </button>
+                    </button>}
                   </>
                 ) : (
                   <div className="mt-3 space-y-2">
@@ -5118,7 +5298,7 @@ function AdminDashboard() {
                     >
                       <span>🛍️</span> Record Sale
                     </button>
-                    <button
+                    {!isStaff && <button
                       type="button"
                       onClick={() => setProductModal({ ...productModal, mode: 'restock' })}
                       className={`flex-1 py-2 rounded-lg font-extrabold text-xs transition flex items-center justify-center gap-1.5 ${
@@ -5126,7 +5306,7 @@ function AdminDashboard() {
                       }`}
                     >
                       <span>📦</span> Restock Batch
-                    </button>
+                    </button>}
                   </div>
 
                   <label className="block text-xs font-extrabold text-stone-500 uppercase mb-2">
@@ -5218,7 +5398,7 @@ function AdminDashboard() {
                     ? `MERGED: ${productModal.garment.underlying_garments.length} Batches`
                     : `BATCH: ${productModal.garment.batch_name || 'Uncategorized'}`}
                 </span>
-                {(!productModal.garment.underlying_garments) && (
+                {!isStaff && !productModal.garment.underlying_garments && (
                   <button 
                     type="button"
                     onClick={() => openEditModal(productModal.garment)}

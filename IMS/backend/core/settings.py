@@ -150,7 +150,8 @@ REST_FRAMEWORK = {
     # not collected on Render, so a browser (or UptimeRobot, which asks for HTML) got a 500 instead.
     'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRenderer'],
     'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework_simplejwt.authentication.JWTAuthentication'],
-    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    # The owner can use everything; staff accounts only what a view allows (see inventory/permissions.py).
+    'DEFAULT_PERMISSION_CLASSES': ['inventory.permissions.OwnerOrStaffAllowed'],
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',

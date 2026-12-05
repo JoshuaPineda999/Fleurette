@@ -12,6 +12,8 @@ router.register(r'preorders', PreOrderViewSet, basename='preorder')
 router.register(r'online-orders', views.OnlineOrderViewSet, basename='online-order')
 router.register(r'popups', views.PopUpEventViewSet, basename='popup')
 router.register(r'upcoming-popups', views.UpcomingPopUpViewSet, basename='upcoming-popup')
+router.register(r'staff', views.StaffAccountViewSet, basename='staff')
+router.register(r'activity', views.ActivityLogViewSet, basename='activity')
 
 urlpatterns = [
     path('online-orders/place/', views.place_online_order, name='place_online_order'),
@@ -23,5 +25,7 @@ urlpatterns = [
     path('sales/daily_summary/', daily_sales_summary, name='daily_sales_summary'),
     path('sales/history/', sales_history_list, name='sales_history_list'),
     path('sales/edit/', views.edit_sale, name='edit_sale'),
+    path('sales/delete/', views.delete_sale, name='delete_sale'),
+    path('auth/me/', views.me, name='me'),
     path('sales/history/<int:pk>/', views.SaleLogDetail.as_view(), name='salelog-detail'),
 ]

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -204,3 +205,16 @@ class OnlineOrder(models.Model):
 
     def __str__(self):
         return f"{self.code} - {self.customer_name}"
+
+
+class ActivityLog(models.Model):
+    """What a staff account did: logged in, recorded, edited or deleted a sale, changed its status."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, related_name='activity', on_delete=models.SET_NULL, blank=True, null=True)
+    username = models.CharField(max_length=150)
+    action = models.CharField(max_length=30)
+    summary = models.TextField()
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
