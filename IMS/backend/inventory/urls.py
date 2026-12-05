@@ -26,6 +26,7 @@ urlpatterns = [
     path('sales/history/', sales_history_list, name='sales_history_list'),
     path('sales/edit/', views.edit_sale, name='edit_sale'),
     path('sales/delete/', views.delete_sale, name='delete_sale'),
+    path('sales/status/', views.set_sale_status, name='set_sale_status'),
     path('auth/me/', views.me, name='me'),
     path('sales/history/<int:pk>/', views.SaleLogDetail.as_view(), name='salelog-detail'),
 ]

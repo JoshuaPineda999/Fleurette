@@ -984,6 +984,27 @@ def delete_sale(request):
     return Response({'deleted': deleted, 'kept': kept})
 
 
+@api_view(['POST'])
+@permission_classes([OwnerOrStaff])
+def set_sale_status(request):
+    """Set the fulfillment status of a whole sale (all its records) at once, logged as one action."""
+    try:
+        record_ids = [int(i) for i in (request.data.get('record_ids') or [])]
+    except (TypeError, ValueError):
+        return Response({'error': 'record_ids must be numbers'}, status=status.HTTP_400_BAD_REQUEST)
+    new_status = request.data.get('status')
+    if new_status not in dict(SaleLog.STATUS_CHOICES):
+        return Response({'error': f'status must be one of {list(dict(SaleLog.STATUS_CHOICES))}'}, status=status.HTTP_400_BAD_REQUEST)
+    records = list(SaleLog.objects.filter(id__in=record_ids).order_by('id'))
+    if not record_ids or len(records) != len(set(record_ids)):
+        return Response({'error': "Some of this sale's records no longer exist. Refresh and try again."}, status=status.HTTP_400_BAD_REQUEST)
+    changed = any(r.status != new_status for r in records)
+    SaleLog.objects.filter(id__in=record_ids).update(status=new_status)
+    if changed:
+        _log_staff(request, 'sale_status', f'Marked a sale as {new_status}: {_sale_text(records)}', {'record_ids': record_ids})
+    return Response({'updated': len(records), 'status': new_status})
+
+
 @api_view(['GET'])
 @permission_classes([OwnerOrStaff])
 def me(request):

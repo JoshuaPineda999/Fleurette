@@ -3550,7 +3550,8 @@ function AdminDashboard() {
   const handleUpdateSaleGroupStatus = async (logIds, newStatus) => {
     setSalesHistory(prev => (prev || []).map(s => logIds.includes(s?.id) ? { ...s, status: newStatus } : s));
     try {
-      for (const id of logIds) await axios.patch(`${API_BASE}sales/history/${id}/`, { status: newStatus });
+      // One request for the whole sale, so it is one change (and one activity log entry).
+      await axios.post(`${API_BASE}sales/status/`, { record_ids: logIds, status: newStatus });
       showToast(`📦 Sale marked as ${newStatus}!`);
     } catch (error) {
       alert(`Could not save the status for every item.\n\n${JSON.stringify(error.response?.data || error.message)}`);
@@ -3568,8 +3569,8 @@ function AdminDashboard() {
     if (isPreOrder) { setPreOrders(prev => (prev || []).map(p => p?.id === originalId ? { ...p, status: newStatus } : p)); } 
     else { setSalesHistory(prev => (prev || []).map(s => s?.id === originalId ? { ...s, status: newStatus } : s)); }
     try {
-      const endpoint = isPreOrder ? `${API_BASE}preorders/${originalId}/` : `${API_BASE}sales/history/${originalId}/`;
-      await axios.patch(endpoint, { status: newStatus });
+      if (isPreOrder) await axios.patch(`${API_BASE}preorders/${originalId}/`, { status: newStatus });
+      else await axios.post(`${API_BASE}sales/status/`, { record_ids: [originalId], status: newStatus });
       showToast(`📦 Order marked as ${newStatus}!`);
       await fetchData(true);
     } catch (error) {
