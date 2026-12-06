@@ -312,6 +312,17 @@ const mergeGarments = (garmentsList) => {
     m.underlying_garments.sort((a, b) => a.id - b.id);
     // Every piece sells at the newest batch's price (pieces still come out of the oldest batch first).
     m.selling_price = m.underlying_garments[m.underlying_garments.length - 1].selling_price;
+    // Profit estimates follow the same rule: each piece at that price, against its own batch's cost.
+    // The next piece sold comes from the oldest batch with stock left. (Not for the public catalogue
+    // or staff accounts, which get no costs.)
+    if (m.underlying_garments.every(g => g.cost_price !== undefined && g.cost_price !== null)) {
+      const price = parseFloat(m.selling_price) || 0;
+      const left = (g) => parseInt(g.total_pieces) || 0;
+      const next = m.underlying_garments.find(g => left(g) > 0) || m.underlying_garments[m.underlying_garments.length - 1];
+      m.next_cost = parseFloat(next.cost_price) || 0;
+      m.profit_per_piece = price - m.next_cost;
+      m.total_potential_profit = m.underlying_garments.reduce((sum, g) => sum + left(g) * (price - (parseFloat(g.cost_price) || 0)), 0);
+    }
     return m;
   });
 };
@@ -3067,6 +3078,10 @@ function AdminDashboard() {
     return variant ? parseFloat(variant.selling_price) || 0 : fallback;
   };
 
+  const unitProfitOf = (g) => (g?.underlying_garments
+    ? parseFloat(g.profit_per_piece) || 0
+    : latestPriceOf(g, parseFloat(g?.selling_price) || 0) - (parseFloat(g?.cost_price) || 0));
+
   // Cart lines with the pieces they will really be sold as. A line for one batch record uses that
   // record's price; any other line is taken oldest batch first, after the lines before it.
   const pricedCart = (cart) => {
@@ -3765,7 +3780,7 @@ function AdminDashboard() {
     total_profit_earned: dailyHistory.reduce((sum, log) => sum + (parseFloat(log?.earned) || 0), 0) 
   };
 
-  const totalStoreProfit = sellableGarments.reduce((sum, item) => sum + (parseFloat(item?.total_potential_profit) || 0), 0);
+  const totalStoreProfit = (mergedGarmentsList || []).reduce((sum, item) => sum + (parseFloat(item?.total_potential_profit) || 0), 0);
   const totalStorePieces = sellableGarments.reduce((sum, item) => sum + (parseFloat(item?.total_pieces) || 0), 0);
 
   const isSoldOut = (item) => !(parseInt(item?.total_pieces) > 0);
@@ -3803,7 +3818,7 @@ function AdminDashboard() {
     batchEntry(bName);
     batchMap[bName].pieces_left += (parseFloat(g.total_pieces) || 0);
     // Remaining pieces at their full selling price (cost price is not deducted).
-    batchMap[bName].value_left += (parseFloat(g.total_pieces) || 0) * (parseFloat(g.selling_price) || 0);
+    batchMap[bName].value_left += (parseFloat(g.total_pieces) || 0) * latestPriceOf(g, parseFloat(g.selling_price) || 0);
     batchMap[bName].styles_count += 1;
   });
   // Sales are recorded per batch (SaleLog.batch_name), so sold totals come from the sales history.
@@ -3866,7 +3881,7 @@ function AdminDashboard() {
       const batch = String(garment?.batch_name || a.batch_name || 'Uncategorized');
       const entry = batchEntry(batch);
       const pieces = parseInt(a.quantity) || 0;
-      const value = (parseFloat(garment?.selling_price) || 0) * pieces;
+      const value = latestPriceOf(garment, parseFloat(garment?.selling_price) || 0) * pieces;
       entry.held_pieces += pieces;
       entry.held_value += value;
       supplied.push({ batch, value });
@@ -4474,7 +4489,10 @@ function AdminDashboard() {
                           <div className="mt-2 flex items-baseline gap-2">
                             <span className="text-2xl font-black text-stone-900">₱{parseFloat(item?.selling_price || 0).toFixed(2)}</span>
                           </div>
-                          {showProfit && <span className="inline-block bg-pink-100 text-pink-800 text-[11px] font-black px-2.5 py-0.5 rounded-md mt-1.5">+₱{parseFloat(item?.profit_per_piece || 0).toFixed(2)} profit / ea</span>}
+                          {latestPriceOf(item, parseFloat(item?.selling_price) || 0) !== (parseFloat(item?.selling_price) || 0) && (
+                            <span className="block text-[11px] font-bold text-amber-700 mt-1">Sells at ₱{latestPriceOf(item).toFixed(2)} (newest batch price)</span>
+                          )}
+                          {showProfit && <span className="inline-block bg-pink-100 text-pink-800 text-[11px] font-black px-2.5 py-0.5 rounded-md mt-1.5">+₱{unitProfitOf(item).toFixed(2)} profit / ea</span>}
                         </div>
 
                         <div className="mt-4 pt-3 border-t border-stone-100 grid grid-cols-4 gap-1 mb-4">
@@ -5322,13 +5340,13 @@ function AdminDashboard() {
                 <h2 className="text-2xl sm:text-3xl font-black text-stone-900 leading-tight">{String(productModal.garment.name || '')}</h2>
                 <div className="mt-3 flex items-baseline gap-3">
                   <span className="text-3xl font-black text-stone-900">₱{parseFloat(productModal.garment.selling_price || 0).toFixed(2)}</span>
-                  {showProfit && <span className="text-sm font-bold text-stone-400 line-through">₱{parseFloat(productModal.garment.cost_price || 0).toFixed(2)}</span>}
+                  {showProfit && <span className="text-sm font-bold text-stone-400 line-through">₱{parseFloat(productModal.garment.next_cost ?? productModal.garment.cost_price ?? 0).toFixed(2)}</span>}
                 </div>
 
                 {showProfit && (
                   <div className="mt-2 flex items-center gap-2">
                     <span className="bg-pink-100 text-pink-800 text-xs font-black px-3 py-1 rounded-lg">
-                      +₱{parseFloat(productModal.garment.profit_per_piece || 0).toFixed(2)} profit / unit
+                      +₱{unitProfitOf(productModal.garment).toFixed(2)} profit / unit
                     </span>
                   </div>
                 )}
